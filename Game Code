@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>5×4 Sliding Puzzle (16 tiles)</title>
+<style>
+  :root{
+    --cols: 5;
+    --rows: 4;
+    --gap: 8px;
+    --controls-h: 84px;
+  }
+  body{
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    margin:0;
+    padding:16px;
+    display:flex;
+    flex-direction:column;
+    gap:16px;
+    align-items:center;
+    background:linear-gradient(180deg,#f6f8fb,#eef6ff);
+    min-height:100vh;
+    box-sizing:border-box;
+    color:#0f172a;
+  }
+
+  .topbar{
+    width:100%;
+    max-width:900px;
+    display:flex;
+    gap:12px;
+    justify-content:space-between;
+    align-items:center;
+  }
+  h1{font-size:18px;margin:0}
+
+  .controls{
+    display:flex;
+    gap:8px;
+    align-items:center;
+    flex-wrap:wrap;
+  }
+  button{
+    background:#111827;
+    color:white;
+    border:none;
+    padding:8px 12px;
+    border-radius:10px;
+    cursor:pointer;
+    font-weight:600;
+  }
+  button.secondary{background:#0ea5e9}
+  button.ghost{background:transparent;color:#111827;border:1px solid rgba(0,0,0,0.08)}
+
+  .info {
+    display:flex;
+    gap:12px;
+    align-items:center;
+    font-size:14px;
+    color:#334155;
+  }
+
+  .board-wrap{
+    width:100%;
+    max-width:640px;
+    background:linear-gradient(180deg,white,#fbfcff);
+    border-radius:16px;
+    padding:18px;
+    box-shadow: 0 8px 30px rgba(15,23,42,0.06);
+  }
+
+  .board{
+    display:grid;
+    grid-template-columns: repeat(var(--cols), 1fr);
+    grid-template-rows: repeat(var(--rows), 1fr);
+    gap:var(--gap);
+    width:100%;
+    aspect-ratio: calc(var(--cols) / var(--rows));
+    position:relative;
+    touch-action: manipulation;
+  }
+
+  .cell{
+    background:transparent;
+    width:100%;
+    height:100%;
+    border-radius:10px;
+    box-sizing:border-box;
+  }
+
+  .tile{
+    position:absolute;
+    border-radius:10px;
+    box-shadow: 0 6px 18px rgba(2,6,23,0.12);
+    user-select:none;
+    cursor:pointer;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    font-weight:700;
+    color:transparent; /* hide numbers by default */
+    transition: transform 260ms cubic-bezier(.2,.9,.25,1), box-shadow 150ms;
+    overflow:hidden;
+    background-size: 400% 400%; /* because image is split into 4x4 logical tiles */
+    background-repeat:no-repeat;
+    will-change: transform;
+  }
+  .tile:active{ transform: scale(.98); box-shadow: 0 2px 10px rgba(2,6,23,0.12) }
+  .tile.winning{ box-shadow: 0 8px 28px rgba(16,185,129,0.18); outline:3px solid rgba(16,185,129,.06)}
+
+  .footer{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    margin-top:12px;
+    font-size:13px;
+    color:#475569;
+  }
+
+  /* small screens tweak */
+  @media (max-width:520px){
+    .topbar{flex-direction:column;align-items:stretch}
+    .controls{justify-content:flex-start}
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1>Sliding Puzzle — 5×4 grid, 16 tiles</h1>
+  <div class="controls">
+    <label style="display:flex;gap:8px;align-items:center;">
+      Image:
+      <select id="presetSelect">
+        <option value="sample1">Dream Cottage</option>
+        <option value="sample2">Mount Lake</option>
+        <option value="sample3">Sunflower</option>
+        <option value="upload">Upload image…</option>
+      </select>
+      <input id="imageFile" type="file" accept="image/*" style="display:none">
+    </label>
+
+    <button id="shuffleBtn" class="secondary">Shuffle</button>
+    <button id="restartBtn" class="ghost">Restart</button>
+    <button id="solveBtn">Reveal (Solve)</button>
+  </div>
+</div>
+
+<div class="board-wrap" role="application" aria-label="Sliding puzzle board">
+  <div class="board" id="board" style="--cols:5; --rows:4;"></div>
+
+  <div class="footer">
+    <div class="info">
+      <div>Moves: <strong id="moves">0</strong></div>
+      <div>Time: <strong id="time">00:00</strong></div>
+      <div id="status" style="color:#0f172a;font-weight:600"></div>
+    </div>
+    <div>
+      <small style="color:#64748b">Target area: left 4×4 — empty cavity is the right column</small>
+    </div>
+  </div>
+</div>
+
+<script>
+/*
+ Sliding puzzle implementation notes:
+ - Grid = 5 cols x 4 rows.
+ - Puzzle tiles = 16, target positions = columns 0..3, rows 0..3 (a 4x4 block at left).
+ - Rightmost column (col = 4) is the "cavity" with 4 empty cells used to shuffle/move.
+ - Shuffle is done by performing valid random moves from solved state (ensures solvable).
+ - Background slicing: background-size: 400% 400% and background-position set from target tile coords.
+*/
+
+const COLS = 5, ROWS = 4;
+const TILE_COLS = 4, TILE_ROWS = 4; // logical puzzle area for the image
+const boardEl = document.getElementById('board');
+let tiles = []; // {id, targetR, targetC, curR, curC, el}
+let empties = []; // array of {r,c}
+let moves = 0;
+let timerInterval = null;
+let seconds = 0;
+let running = false;
+
+const movesEl = document.getElementById('moves');
+const timeEl = document.getElementById('time');
+const statusEl = document.getElementById('status');
+
+const sampleImages = {
+  sample1: 'https://images.unsplash.com/photo-1502082553048-f009c37129b9?q=80&w=1200&auto=format&fit=crop&ixlib=rb-4.0.3&s=7b7f4f5e4f4c2f4a4a2a', // cottage
+  sample2: 'https://images.unsplash.com/photo-1501785888041-af3ef285b470?q=80&w=1200&auto=format&fit=crop&ixlib=rb-4.0.3&s=8f7b3c5f4e4a4b4c', // mountain lake
+  sample3: 'https://images.unsplash.com/photo-1501004318641-b39e6451bec6?q=80&w=1200&auto=format&fit=crop&ixlib=rb-4.0.3&s=fa2f3a4d4e5b', // sunflower
+};
+
+let currentImage = sampleImages.sample1;
+
+// create layout cells visually (optional - helpful for debugging / spacing)
+function createEmptyGrid() {
+  boardEl.innerHTML = '';
+  boardEl.style.setProperty('--cols', COLS);
+  boardEl.style.setProperty('--rows', ROWS);
+  // we won't use these cells as clickable elements; absolute tile elements are used.
+  for(let i=0;i<COLS*ROWS;i++){
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    boardEl.appendChild(cell);
+  }
+}
+
+function cellSize() {
+  const rect = boardEl.getBoundingClientRect();
+  return { w: rect.width / COLS, h: rect.height / ROWS };
+}
+
+function createTiles() {
+  tiles = [];
+  // target positions fill rows 0..3 and cols 0..3 (4x4)
+  let id = 0;
+  for(let r=0;r<TILE_ROWS;r++){
+    for(let c=0;c<TILE_COLS;c++){
+      id++;
+      tiles.push({
+        id,
+        targetR: r,
+        targetC: c,
+        curR: r,
+        curC: c,
+        el: null
+      });
+    }
+  }
+  // empties are entire rightmost column (col=4)
+  empties = [];
+  for(let r=0;r<ROWS;r++) empties.push({r, c: COLS - 1});
+}
+
+function renderTiles() {
+  // remove old tile elements
+  // tile elements are absolutely positioned inside board
+  // compute cell size
+  createEmptyGrid();
+  const {w,h} = cellSize();
+
+  tiles.forEach(tile=>{
+    const t = document.createElement('div');
+    t.className = 'tile';
+    t.dataset.id = tile.id;
+    t.style.width = (w - parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gap')||8)) + 'px';
+    t.style.height = (h - parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gap')||8)) + 'px';
+
+    // background slice based on tile.target (4x4 logical image)
+    const sliceX = (tile.targetC) * 25; // percent (0,25,50,75)
+    const sliceY = (tile.targetR) * 25;
+    t.style.backgroundImage = `url("${currentImage}")`;
+    // background-size should be 400% 400% so each tile sees correct quarter
+    t.style.backgroundSize = '400% 400%';
+    t.style.backgroundPosition = `${sliceX}% ${sliceY}%`;
+
+    // position
+    tile.el = t;
+    boardEl.appendChild(t);
+    positionTile(tile, false);
+    t.addEventListener('click', ()=> tryMove(tile.id));
+  });
+}
+
+// place tile element according to tile.curR / curC
+function positionTile(tile, animate=true) {
+  const {w,h} = cellSize();
+  const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gap')||8);
+  const left = tile.curC * (w) + (tile.curC * 0);
+  const top  = tile.curR * (h) + (tile.curR * 0);
+  // use transform for smooth movement and keep elements positioned absolutely at 0,0
+  if(!tile.el) return;
+  tile.el.style.transitionDuration = animate ? '260ms' : '0ms';
+  tile.el.style.transform = `translate(${left}px, ${top}px)`;
+  // size already set
+}
+
+// check if tile is adjacent to any empty (manhattan distance 1)
+function isAdjacentToEmpty(tile) {
+  return empties.some(e => Math.abs(tile.curR - e.r) + Math.abs(tile.curC - e.c) === 1);
+}
+
+// move tile into the adjacent empty (if any). If multiple empties, pick the first adjacent one.
+function tryMove(tileId) {
+  const tile = tiles.find(t => t.id == tileId);
+  if(!tile) return;
+  const adjacentEmptyIndex = empties.findIndex(e => Math.abs(tile.curR - e.r) + Math.abs(tile.curC - e.c) === 1);
+  if(adjacentEmptyIndex === -1) {
+    // not movable
+    // small nudge
+    tile.el.style.transition = 'transform 100ms';
+    tile.el.style.transform += ' scale(0.995)';
+    setTimeout(()=> positionTile(tile, true), 100);
+    return;
+  }
+  // move
+  const chosenEmpty = empties[adjacentEmptyIndex];
+  // swap positions: tile moves into empty, empty becomes tile's old position
+  const old = {r: tile.curR, c: tile.curC};
+  tile.curR = chosenEmpty.r;
+  tile.curC = chosenEmpty.c;
+  empties[adjacentEmptyIndex] = old;
+  positionTile(tile, true);
+  incrementMove();
+
+  // vibrate briefly on mobile if available
+  if(navigator.vibrate) navigator.vibrate(15);
+
+  if(checkWin()) {
+    onWin();
+  }
+}
+
+function incrementMove() {
+  moves++;
+  movesEl.textContent = moves;
+  if(!running) startTimer();
+}
+
+function startTimer() {
+  running = true;
+  if(timerInterval) clearInterval(timerInterval);
+  timerInterval = setInterval(()=>{
+    seconds++;
+    timeEl.textContent = formatTime(seconds);
+  },1000);
+}
+
+function stopTimer() {
+  running = false;
+  if(timerInterval) clearInterval(timerInterval);
+  timerInterval = null;
+}
+
+function formatTime(s) {
+  const mm = Math.floor(s/60).toString().padStart(2,'0');
+  const ss = (s%60).toString().padStart(2,'0');
+  return `${mm}:${ss}`;
+}
+
+function resetStats() {
+  moves = 0; seconds = 0;
+  movesEl.textContent = '0';
+  timeEl.textContent = '00:00';
+  statusEl.textContent = '';
+  stopTimer();
+}
+
+function solvedStatePositions() {
+  // tile.curR/curC are in solved positions already: rows 0..3 cols 0..3
+  // which we set on createTiles
+}
+
+// shuffle by performing many random valid moves from solved state
+function shuffle(times=200) {
+  // ensure start from solved
+  tiles.forEach((t,i)=>{ t.curR = t.targetR; t.curC = t.targetC; positionTile(t,false); });
+  empties = [];
+  for(let r=0;r<ROWS;r++) empties.push({r, c: COLS - 1});
+  resetStats();
+
+  // perform random moves
+  let lastMoved = null;
+  for(let i=0;i<times;i++){
+    // collect movable tiles (adjacent to any empty)
+    const movable = tiles.filter(t => isAdjacentToEmpty(t));
+    // avoid immediate undo by not choosing the last moved tile if possible
+    let choice;
+    if(movable.length > 1) {
+      choice = movable[Math.floor(Math.random()*movable.length)];
+      if(choice === lastMoved && movable.length>1) {
+        // pick again maybe
+        choice = movable[(Math.floor(Math.random()*movable.length))];
+      }
+    } else if (movable.length === 1) {
+      choice = movable[0];
+    } else break;
+    // perform same logic as tryMove but without UI timers
+    const adjacentEmptyIndex = empties.findIndex(e => Math.abs(choice.curR - e.r) + Math.abs(choice.curC - e.c) === 1);
+    if(adjacentEmptyIndex === -1) continue;
+    const chosenEmpty = empties[adjacentEmptyIndex];
+    const old = {r: choice.curR, c: choice.curC};
+    choice.curR = chosenEmpty.r;
+    choice.curC = chosenEmpty.c;
+    empties[adjacentEmptyIndex] = old;
+    lastMoved = choice;
+  }
+
+  // finally render positions with animation
+  tiles.forEach(t => positionTile(t,true));
+  // reset stats because shuffle shouldn't count as moves
+  resetStats();
+}
+
+function checkWin() {
+  // win if every tile is in its target position
+  return tiles.every(t => t.curR === t.targetR && t.curC === t.targetC);
+}
+
+function onWin() {
+  stopTimer();
+  statusEl.textContent = `Solved! 🎉 (${moves} moves • ${formatTime(seconds)})`;
+  // highlight tiles
+  tiles.forEach(t => t.el.classList.add('winning'));
+  // small celebration vibration
+  if(navigator.vibrate) navigator.vibrate([30,30,30]);
+}
+
+function solveInstant() {
+  // place tiles to solved positions and update empties
+  tiles.forEach(t => { t.curR = t.targetR; t.curC = t.targetC; positionTile(t,true); t.el.classList.add('winning'); });
+  empties = [];
+  for(let r=0;r<ROWS;r++) empties.push({r, c: COLS - 1});
+  stopTimer();
+  statusEl.textContent = `Solved (revealed)`;
+}
+
+// allow using arrow keys to move the tile into the cavity if adjacent
+document.addEventListener('keydown', (e)=>{
+  if(e.key.startsWith('Arrow')) {
+    // try to move a tile that is adjacent to an empty in the direction of the arrow
+    // find a tile such that moving in arrow direction places it to an empty cell
+    const dir = {
+      ArrowUp:    {dr:-1, dc:0},
+      ArrowDown:  {dr:1, dc:0},
+      ArrowLeft:  {dr:0, dc:-1},
+      ArrowRight: {dr:0, dc:1}
+    }[e.key];
+    if(!dir) return;
+    // find an empty that if a tile on opposite side moves into it
+    const candidate = empties.map((empty,ei)=>{
+      const fromR = empty.r + dir.dr;
+      const fromC = empty.c + dir.dc;
+      const tile = tiles.find(t => t.curR === fromR && t.curC === fromC);
+      return tile;
+    }).find(Boolean);
+    if(candidate) tryMove(candidate.id);
+  }
+});
+
+/* ------------- UI wiring ------------- */
+
+document.getElementById('shuffleBtn').addEventListener('click', ()=> {
+  shuffle(240);
+});
+
+document.getElementById('restartBtn').addEventListener('click', ()=> {
+  // reset to solved
+  tiles.forEach(t=>{ t.curR = t.targetR; t.curC = t.targetC; positionTile(t,true); t.el.classList.remove('winning') });
+  empties = [];
+  for(let r=0;r<ROWS;r++) empties.push({r, c: COLS - 1});
+  resetStats();
+});
+
+document.getElementById('solveBtn').addEventListener('click', ()=> {
+  solveInstant();
+});
+
+const presetSelect = document.getElementById('presetSelect');
+const imageFileInput = document.getElementById('imageFile');
+presetSelect.addEventListener('change', (e)=>{
+  const v = e.target.value;
+  if(v === 'upload') {
+    imageFileInput.click();
+    presetSelect.value = ''; // reset selection until user picks
+    return;
+  }
+  if(sampleImages[v]) {
+    currentImage = sampleImages[v];
+    // re-render background images
+    tiles.forEach(t => {
+      t.el.style.backgroundImage = `url("${currentImage}")`;
+    });
+  }
+});
+
+imageFileInput.addEventListener('change', (ev)=>{
+  const file = ev.target.files && ev.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = function(e){
+    currentImage = e.target.result;
+    tiles.forEach(t => {
+      t.el.style.backgroundImage = `url("${currentImage}")`;
+    });
+  };
+  reader.readAsDataURL(file);
+});
+
+window.addEventListener('resize', ()=> {
+  // reposition tiles for new sizes
+  tiles.forEach(t => positionTile(t,false));
+});
+
+/* initialize */
+createTiles();
+createEmptyGrid();
+renderTiles();
+shuffle(120); // shuffle on load
+
+</script>
+</body>
+</html>
